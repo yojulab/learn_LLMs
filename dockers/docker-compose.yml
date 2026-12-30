@@ -1,0 +1,22 @@
+services:
+  app:
+    build:
+      context: ..
+      dockerfile: dockers/Dockerfile.app
+    profiles: ["app", "all"]
+    env_file:
+      - .env.docker
+    volumes:
+      - ..:/apps/learn_LLMs
+    working_dir: /apps/learn_LLMs
+    stdin_open: true
+    tty: true
+
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["ollama", "all"]
+    volumes:
+      - ollama_data:/root/.ollama
+
+volumes:
+  ollama_data:
