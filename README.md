@@ -13,20 +13,36 @@ flowchart LR
     C --> D["ch04: AWQ · PagedAttention (OpenAI 호환 서빙)"]
 ```
 
-## Docker 3단계 빠른 시작
+## 실습 데이터 (`data/`)
+
+- `data/sft/ko_instruction_sft.jsonl`: 한국어 Instruction SFT 프롬프트/응답 쌍 (6건, tracked)
+- `data/alignment/preference_pairs_and_attacks.json`: DPO/ORPO 선호 쌍, GRPO 보상 그룹, 탈옥/인젝션 페이로드 (tracked)
+- `data/serving/chat_workload.json`: 동시 요청 프롬프트/출력 토큰 길이 워크로드 (tracked)
+- `data/outputs/`: 챕터 실행 리포트 JSON (`ch01_classic_ft_rlhf.json` ~ `ch04_serving_metrics.json`, `.gitignore` 제외)
 
 ```bash
-cd dockers
-chmod +x run.sh
-./run.sh --profile app up -d --build
-./run.sh exec app pytest -v
+/tmp/lecture_venv/bin/python -m shared.lecture_data
 ```
 
-로컬 가상환경에서는 아래 명령으로 실행합니다.
+## 4가지 실행 모드
 
-```bash
-PYTHONPATH=. /tmp/lecture_venv/bin/pytest chapters -v
-```
+1. **직접 실행 (`PYTHONPATH` 불필요)**
+   ```bash
+   env -u PYTHONPATH /tmp/lecture_venv/bin/python chapters/ch01_classic_full_ft_forgetting_sync/01_beginner.py
+   env -u PYTHONPATH /tmp/lecture_venv/bin/python chapters/ch01_classic_full_ft_forgetting_sync/02_expert.py
+   ```
+2. **자동 검증 (`pytest`)**
+   ```bash
+   /tmp/lecture_venv/bin/pytest chapters -v
+   ```
+3. **경량 노트북 (`lab_minimal.ipynb`)**
+   각 챕터 폴더 기준으로 코드 셀을 순서대로 실행합니다.
+4. **Docker 실행**
+   ```bash
+   cd dockers
+   ./run.sh --profile app up -d --build
+   ./run.sh exec app pytest -v
+   ```
 
 ## 실습 파일 구성 가이드
 

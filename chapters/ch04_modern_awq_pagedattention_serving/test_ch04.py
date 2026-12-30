@@ -31,6 +31,9 @@ def test_expert_paged_kv_batching_and_fastapi():
     mod = _load("02_expert.py")
     res = mod.run_expert()
     assert isinstance(res, dict)
+    assert res["workload_requests"] == 8
+    assert res["gguf_q4k"]["bits_per_weight"] == 4.5
+    assert res["gguf_q4k"]["compression_vs_fp16"] > 3.4
     assert res["awq"]["awq_rmse"] < res["awq"]["naive_rmse"]
     assert res["paged_kv"]["used_during"] == 6
     assert res["paged_kv"]["used_after_free"] == 3
@@ -38,3 +41,5 @@ def test_expert_paged_kv_batching_and_fastapi():
     assert res["api_ok"] is True
     assert res["api_status_code"] == 200
     assert res["api_total_tokens"] > 0
+    assert Path(res["output_path"]).name == "ch04_serving_metrics.json"
+    assert Path(res["output_path"]).exists()

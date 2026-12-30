@@ -1,15 +1,21 @@
-"""Expert demo: SFT masked CE loss, LoRA merge/unmerge equivalence & QLoRA NF4 double quantization."""
+"""Expert demo: SFT masked CE loss (ko_instruction_sft.jsonl), LoRA merge/unmerge & QLoRA NF4."""
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
 import numpy as np
 
 from shared.env_config import measure_latency, print_report, seed_everything
+from shared.lecture_data import load_sft_pairs, write_output_json
 
-# Standard 16-level NormalFloat (NF4) quantile codebook from QLoRA paper
 NF4_CODEBOOK = np.array(
     [
         -1.0,
@@ -88,16 +94,14 @@ def nf4_quantize_dequantize(w: np.ndarray, block_size: int = 64) -> tuple[np.nda
     absmax = np.where(absmax == 0, 1.0, absmax)
     normed = blocks / absmax
 
-    # Nearest NF4 bin index
     idx = np.argmin(np.abs(normed[..., None] - NF4_CODEBOOK[None, None, :]), axis=-1)
     recon = (NF4_CODEBOOK[idx] * absmax).ravel()[: len(flat)].reshape(w.shape)
 
     n_params = w.size
     n_blocks = blocks.shape[0]
     fp16_bytes = n_params * 2.0
-    nf4_bytes = n_params * 0.5  # 4-bit packed
+    nf4_bytes = n_params * 0.5
     scale_fp32_bytes = n_blocks * 4.0
-    # Double quant: quantize FP32 block scales to FP8 (1 byte) + 1 FP32 meta-scale per 256 blocks
     scale_dq_bytes = n_blocks * 1.0 + max(1, n_blocks // 256) * 4.0
     total_dq_bytes = nf4_bytes + scale_dq_bytes
     rmse = float(np.sqrt(np.mean((w.astype(np.float32) - recon) ** 2)))
@@ -112,17 +116,27 @@ def nf4_quantize_dequantize(w: np.ndarray, block_size: int = 64) -> tuple[np.nda
     return recon, stats
 
 
-def run_expert() -> dict[str, Any]:
-    """Run SFT masked loss, LoRA merge/unmerge equivalence, and QLoRA NF4 double quant."""
+def run_expert(save_output: bool = True) -> dict[str, Any]:
+    """Run SFT masked loss on disk pairs, LoRA merge/unmerge equivalence, and QLoRA NF4 double quant."""
     seed_everything(42)
     rng = np.random.default_rng(42)
+    sft_rows = load_sft_pairs()
 
     with measure_latency("sft_lora_qlora") as timer:
-        # 1. Response-only SFT masked cross-entropy
-        seq_len, vocab = 8, 20
-        logits = rng.normal(0, 1.0, size=(seq_len, vocab))
-        labels = np.array([-100, -100, -100, -100, 3, 7, 11, 2])
-        sft_loss = masked_cross_entropy(logits, labels, ignore_index=-100)
+        # 1. Response-only SFT masked cross-entropy across all loaded pairs
+        vocab = 1000
+        losses: list[float] = []
+        total_masked = 0
+        total_supervised = 0
+        for row in sft_rows:
+            prompt_ids = row["prompt_token_ids"]
+            resp_ids = row["response_token_ids"]
+            labels = np.array([-100] * len(prompt_ids) + resp_ids)
+            total_masked += int(np.sum(labels == -100))
+            total_supervised += int(np.sum(labels != -100))
+            logits = rng.normal(0, 1.0, size=(len(labels), vocab))
+            losses.append(masked_cross_entropy(logits, labels, ignore_index=-100))
+        mean_sft_loss = float(np.mean(losses))
 
         # 2. LoRA merge/unmerge equivalence
         d_in, d_out, rank = 128, 128, 8
@@ -145,8 +159,11 @@ def run_expert() -> dict[str, Any]:
         # 3. QLoRA NF4 Double Quantization
         _, q_stats = nf4_quantize_dequantize(base_w, block_size=64)
 
-    return {
-        "sft_masked_loss": round(sft_loss, 4),
+    report = {
+        "sft_pairs_count": len(sft_rows),
+        "sft_total_masked_tokens": total_masked,
+        "sft_total_supervised_tokens": total_supervised,
+        "sft_masked_loss": round(mean_sft_loss, 4),
         "lora_rank": rank,
         "lora_trainable_params_ratio": round(trainable_ratio, 4),
         "merge_output_max_diff": merge_max_diff,
@@ -154,6 +171,10 @@ def run_expert() -> dict[str, Any]:
         "qlora_nf4": q_stats,
         "elapsed_ms": timer["elapsed_ms"],
     }
+    if save_output:
+        out_path = write_output_json("ch02_lora_qlora.json", report)
+        report["output_path"] = str(out_path)
+    return report
 
 
 if __name__ == "__main__":

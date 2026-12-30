@@ -32,7 +32,10 @@ def test_expert_lora_equivalence_and_nf4_savings():
     mod = _load("02_expert.py")
     res = mod.run_expert()
     assert isinstance(res, dict)
+    assert res["sft_pairs_count"] == 6
     assert res["merge_output_max_diff"] < 1e-10
     assert res["unmerge_weight_max_err"] < 1e-10
     assert res["qlora_nf4"]["nf4_double_quant_bits_per_param"] < res["qlora_nf4"]["nf4_no_dq_bits_per_param"]
     assert res["qlora_nf4"]["compression_vs_fp16"] > 3.5
+    assert Path(res["output_path"]).name == "ch02_lora_qlora.json"
+    assert Path(res["output_path"]).exists()

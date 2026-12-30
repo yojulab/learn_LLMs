@@ -34,5 +34,10 @@ def test_expert_forgetting_and_idle_ratio():
     res = mod.run_expert()
     assert isinstance(res, dict)
     assert res["forgetting"]["task_a_mse_after_overwrite"] > res["forgetting"]["task_a_mse_before"] * 5.0
+    assert res["bradley_terry_rm"]["aligned"]["loss"] < res["bradley_terry_rm"]["untrained"]["loss"]
+    assert res["bradley_terry_rm"]["aligned"]["pairwise_acc"] == 1.0
+    assert res["clipped_ppo"]["clipped_fraction"] > 0.0
     assert res["sync_decode"]["gpu_idle_ratio"] > 0.5
     assert res["rule_filter_recall"] < 1.0
+    assert Path(res["output_path"]).name == "ch01_classic_ft_rlhf.json"
+    assert Path(res["output_path"]).exists()

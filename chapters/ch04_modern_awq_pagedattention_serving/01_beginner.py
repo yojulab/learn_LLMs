@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
 from typing import Any
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
 import numpy as np
 
@@ -25,12 +31,10 @@ def run_beginner() -> dict[str, Any]:
     in_dim, out_dim, batch = 32, 16, 16
     w = rng.normal(0, 0.25, size=(out_dim, in_dim))
     x = rng.normal(0, 0.5, size=(batch, in_dim))
-    # Inject 2 salient activation outlier channels
     x[:, :2] *= 20.0
 
     naive_rmse = _int4_rt_error(w, x)
 
-    # AWQ scaling: scale up salient weight columns, scale down corresponding input channels
     act_mean = np.mean(np.abs(x), axis=0)
     scales = np.power(np.clip(act_mean, 1e-4, None), 0.5)
     w_scaled = w * scales[None, :]

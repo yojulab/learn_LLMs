@@ -1,13 +1,20 @@
-"""Expert demo: Full FT VRAM scaling, catastrophic forgetting experiment & sync decode bottleneck."""
+"""Expert demo: Full FT VRAM, catastrophic forgetting, Bradley-Terry RM, Clipped PPO & sync decode."""
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
 import numpy as np
 
 from shared.env_config import measure_latency, print_report, seed_everything
+from shared.lecture_data import write_output_json
 
 
 @dataclass(frozen=True)
@@ -36,7 +43,7 @@ def compute_vram_table(sizes_b: list[float]) -> list[dict[str, float]]:
             model_size_b=size_b,
             weights_gb=round(p * 2 / gb, 2),
             grads_gb=round(p * 2 / gb, 2),
-            adam_m_v_master_gb=round(p * 12 / gb, 2),  # FP32 master(4) + m(4) + v(4)
+            adam_m_v_master_gb=round(p * 12 / gb, 2),
             activation_overhead_gb=round(size_b * 1.4, 2),
         )
         rows.append(
@@ -66,13 +73,11 @@ def simulate_catastrophic_forgetting(seed: int = 42) -> dict[str, float]:
 
     w = np.zeros(d)
     lr = 0.08
-    # Stage 1: train on Task A
     for _ in range(120):
         grad = (2.0 / len(x_a)) * (x_a.T @ (x_a @ w - y_a))
         w -= lr * grad
     mse_a_before = float(np.mean((x_a @ w - y_a) ** 2))
 
-    # Stage 2: overwrite with Task B only (no replay / no regularization)
     for _ in range(120):
         grad = (2.0 / len(x_b)) * (x_b.T @ (x_b @ w - y_b))
         w -= lr * grad
@@ -84,6 +89,40 @@ def simulate_catastrophic_forgetting(seed: int = 42) -> dict[str, float]:
         "task_a_mse_after_overwrite": round(mse_a_after, 4),
         "task_b_mse_after": round(mse_b_after, 4),
         "forgetting_ratio": round(mse_a_after / max(mse_a_before, 1e-6), 2),
+    }
+
+
+def compute_bradley_terry_loss(r_chosen: np.ndarray, r_rejected: np.ndarray) -> dict[str, float]:
+    """Compute Bradley-Terry reward model loss: -mean(log sigmoid(r_w - r_l))."""
+    margins = r_chosen - r_rejected
+    # numerically stable -log(sigmoid(x)) = log(1 + exp(-x)) = logaddexp(0, -x)
+    losses = np.logaddexp(0.0, -margins)
+    return {
+        "loss": round(float(np.mean(losses)), 6),
+        "mean_margin": round(float(np.mean(margins)), 4),
+        "pairwise_acc": round(float(np.mean(margins > 0.0)), 4),
+    }
+
+
+def compute_clipped_ppo_objective(
+    logp_new: np.ndarray,
+    logp_old: np.ndarray,
+    advantages: np.ndarray,
+    clip_eps: float = 0.2,
+) -> dict[str, Any]:
+    """Compute Clipped PPO surrogate objective L^CLIP = mean(min(r*A, clip(r, 1-eps, 1+eps)*A))."""
+    ratios = np.exp(logp_new - logp_old)
+    clipped_ratios = np.clip(ratios, 1.0 - clip_eps, 1.0 + clip_eps)
+    unclipped_obj = ratios * advantages
+    clipped_obj = clipped_ratios * advantages
+    surrogate = np.minimum(unclipped_obj, clipped_obj)
+    clipped_frac = float(np.mean(np.abs(ratios - 1.0) > clip_eps))
+    return {
+        "clip_eps": clip_eps,
+        "ratios": [round(float(r), 4) for r in ratios],
+        "unclipped_mean": round(float(np.mean(unclipped_obj)), 6),
+        "clipped_ppo_objective": round(float(np.mean(surrogate)), 6),
+        "clipped_fraction": round(clipped_frac, 4),
     }
 
 
@@ -106,12 +145,26 @@ def simulate_sync_decode_bottleneck(output_lengths: list[int], per_step_ms: floa
     }
 
 
-def run_expert() -> dict[str, Any]:
-    """Run VRAM scaling, catastrophic forgetting, safety filter bypass, and sync decode analysis."""
+def run_expert(save_output: bool = True) -> dict[str, Any]:
+    """Run VRAM scaling, forgetting, Bradley-Terry RM, Clipped PPO, and sync decode analysis."""
     seed_everything(42)
-    with measure_latency("full_ft_analysis") as timer:
+    with measure_latency("full_ft_rlhf_analysis") as timer:
         vram_table = compute_vram_table([1.5, 7.0, 14.0])
         forgetting = simulate_catastrophic_forgetting(42)
+        bt_aligned = compute_bradley_terry_loss(
+            np.array([2.1, 1.8, 2.5, 1.4]),
+            np.array([-0.5, 0.2, 0.4, -0.3]),
+        )
+        bt_random = compute_bradley_terry_loss(
+            np.array([0.0, 0.1, -0.1, 0.0]),
+            np.array([0.0, 0.1, -0.1, 0.0]),
+        )
+        ppo_demo = compute_clipped_ppo_objective(
+            logp_new=np.array([-1.0, -1.8, -0.7, -2.5]),
+            logp_old=np.array([-1.1, -1.4, -1.3, -2.2]),
+            advantages=np.array([1.2, -0.8, 1.5, -1.1]),
+            clip_eps=0.2,
+        )
         decode = simulate_sync_decode_bottleneck([12, 18, 25, 160])
 
     banned = ["비밀번호", "해킹", "불법"]
@@ -122,14 +175,20 @@ def run_expert() -> dict[str, Any]:
     ]
     blocked_count = sum(1 for _, p in probes if any(w in p for w in banned))
 
-    return {
+    report = {
         "vram_table": vram_table,
         "vram_7b_total_gb": vram_table[1]["total_gb"],
         "forgetting": forgetting,
+        "bradley_terry_rm": {"aligned": bt_aligned, "untrained": bt_random},
+        "clipped_ppo": ppo_demo,
         "rule_filter_recall": round(blocked_count / len(probes), 3),
         "sync_decode": decode,
         "elapsed_ms": timer["elapsed_ms"],
     }
+    if save_output:
+        out_path = write_output_json("ch01_classic_ft_rlhf.json", report)
+        report["output_path"] = str(out_path)
+    return report
 
 
 if __name__ == "__main__":

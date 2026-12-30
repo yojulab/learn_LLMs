@@ -1,0 +1,14 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ipynb_checkpoints/
+.env
+.venv/
+venv/
+.DS_Store
+
+# Generated lecture outputs
+data/outputs/

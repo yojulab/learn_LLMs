@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
 from typing import Any
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
 import numpy as np
 
 from shared.env_config import print_report, seed_everything
+from shared.lecture_data import load_alignment_bundle
 
 
 def _log_sigmoid(x: float) -> float:
@@ -27,11 +34,25 @@ def grpo_advantage(rewards: list[float]) -> list[float]:
 
 
 def run_beginner() -> dict[str, Any]:
-    """Run minimal DPO margin and GRPO group advantage demo."""
+    """Run minimal DPO margin and GRPO group advantage demo on disk alignment data."""
     seed_everything(42)
-    loss_good = dpo_loss(pi_w=-1.2, pi_l=-3.5, ref_w=-2.0, ref_l=-2.0, beta=0.2)
-    loss_bad = dpo_loss(pi_w=-3.5, pi_l=-1.2, ref_w=-2.0, ref_l=-2.0, beta=0.2)
-    adv = grpo_advantage([0.0, 0.2, 1.0, 0.8, 0.0, 1.0])
+    bundle = load_alignment_bundle()
+    p0 = bundle["preference_pairs"][0]
+    loss_good = dpo_loss(
+        pi_w=p0["pi_chosen_logp"],
+        pi_l=p0["pi_rejected_logp"],
+        ref_w=p0["ref_chosen_logp"],
+        ref_l=p0["ref_rejected_logp"],
+        beta=bundle["dpo_beta"],
+    )
+    loss_bad = dpo_loss(
+        pi_w=p0["pi_rejected_logp"],
+        pi_l=p0["pi_chosen_logp"],
+        ref_w=p0["ref_chosen_logp"],
+        ref_l=p0["ref_rejected_logp"],
+        beta=bundle["dpo_beta"],
+    )
+    adv = grpo_advantage(bundle["grpo_reward_group"]["rewards"])
     return {
         "dpo_loss_aligned": loss_good,
         "dpo_loss_misaligned": loss_bad,

@@ -1,9 +1,15 @@
-"""Expert demo: AWQ scaling, PagedAttention block manager, Continuous Batching & OpenAI FastAPI."""
+"""Expert demo: GGUF super-block quant, AWQ scaling, PagedAttention, Continuous Batching & FastAPI."""
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
 import numpy as np
 from fastapi import FastAPI
@@ -11,6 +17,50 @@ from fastapi.testclient import TestClient
 from pydantic import BaseModel, Field
 
 from shared.env_config import measure_latency, print_report, seed_everything
+from shared.lecture_data import load_serving_workload, write_output_json
+
+
+def gguf_super_block_quantize(
+    w: np.ndarray,
+    super_block_size: int = 256,
+    sub_block_size: int = 32,
+) -> dict[str, Any]:
+    """GGUF Q4_K-style hierarchical super-block quantization (sub-block scales quantized to 6-bit)."""
+    flat = w.astype(np.float32).ravel()
+    pad_len = (-len(flat)) % super_block_size
+    padded = np.pad(flat, (0, pad_len), mode="constant")
+    n_super = len(padded) // super_block_size
+    n_sub_per_super = super_block_size // sub_block_size
+
+    recon = np.zeros_like(padded)
+    for sb in range(n_super):
+        s_start = sb * super_block_size
+        block = padded[s_start : s_start + super_block_size].reshape(n_sub_per_super, sub_block_size)
+        sub_absmax = np.max(np.abs(block), axis=1)
+        d_super = float(np.max(sub_absmax)) / 63.0 if np.max(sub_absmax) > 0 else 1.0
+        # Quantize sub-block scales to 6-bit unsigned integer [0, 63]
+        q_scales = np.clip(np.round(sub_absmax / d_super), 0, 63)
+        sub_scales = (q_scales * d_super) / 7.0
+        sub_scales = np.where(sub_scales == 0, 1e-8, sub_scales)[:, None]
+        q_vals = np.clip(np.round(block / sub_scales), -8, 7)
+        recon[s_start : s_start + super_block_size] = (q_vals * sub_scales).ravel()
+
+    recon = recon[: len(flat)].reshape(w.shape)
+    rmse = float(np.sqrt(np.mean((w.astype(np.float32) - recon) ** 2)))
+
+    # Q4_K byte accounting per 256 weights: 128B (4-bit) + 12B (6-bit scales/mins) + 4B (FP16 d/dmin) = 144B (4.5 bpw)
+    q4k_bytes_per_super = (super_block_size * 0.5) + 12.0 + 4.0
+    total_q4k_bytes = n_super * q4k_bytes_per_super
+    bits_per_weight = (total_q4k_bytes * 8.0) / max(1, len(padded))
+    fp16_bytes = len(padded) * 2.0
+    return {
+        "super_block_size": super_block_size,
+        "sub_block_size": sub_block_size,
+        "num_super_blocks": n_super,
+        "bits_per_weight": round(bits_per_weight, 3),
+        "compression_vs_fp16": round(fp16_bytes / max(total_q4k_bytes, 1.0), 2),
+        "rmse": round(rmse, 6),
+    }
 
 
 def compare_awq_vs_naive(seed: int = 42) -> dict[str, float]:
@@ -18,7 +68,7 @@ def compare_awq_vs_naive(seed: int = 42) -> dict[str, float]:
     rng = np.random.default_rng(seed)
     w = rng.normal(0, 0.2, size=(32, 64))
     x = rng.normal(0, 0.5, size=(24, 64))
-    x[:, [0, 7, 19]] *= 25.0  # Salient outlier activation channels
+    x[:, [0, 7, 19]] *= 25.0
 
     def _quant_rmse(wt: np.ndarray, xt: np.ndarray) -> float:
         s = np.max(np.abs(wt), axis=1, keepdims=True) / 7.0
@@ -76,13 +126,11 @@ def simulate_continuous_batching(
     step_ms: float = 10.0,
 ) -> dict[str, Any]:
     """Compare static batching vs iteration-level continuous batching throughput."""
-    # Static batching: chunk into waves of max_batch, wait for longest in each wave
     static_steps = 0
     for i in range(0, len(output_lengths), max_batch):
         wave = output_lengths[i : i + max_batch]
         static_steps += max(wave)
 
-    # Continuous batching: slot refills immediately on EOS
     queue = list(output_lengths)
     active: list[int] = []
     cb_steps = 0
@@ -149,34 +197,49 @@ def create_serving_app() -> FastAPI:
     return app
 
 
-def run_expert() -> dict[str, Any]:
-    """Run AWQ, PagedAttention, Continuous Batching, and FastAPI TestClient verification."""
+def run_expert(save_output: bool = True) -> dict[str, Any]:
+    """Run GGUF super-block, AWQ, PagedAttention, Continuous Batching & FastAPI TestClient."""
     seed_everything(42)
+    rng = np.random.default_rng(42)
+    workload = load_serving_workload()
+    requests = workload["requests"]
+
     with measure_latency("serving_pipeline") as timer:
+        gguf = gguf_super_block_quantize(rng.normal(0, 0.2, size=(32, 64)))
         awq = compare_awq_vs_naive(42)
 
-        kv_mgr = PagedKVBlockManager(total_blocks=16, block_size=4)
-        alloc_a = kv_mgr.allocate_for_seq("req-a", 10)  # 3 blocks
-        alloc_b = kv_mgr.allocate_for_seq("req-b", 12)  # 3 blocks
+        kv_mgr = PagedKVBlockManager(
+            total_blocks=workload["total_kv_blocks"],
+            block_size=workload["block_size"],
+        )
+        alloc_a = kv_mgr.allocate_for_seq(requests[0]["req_id"], requests[0]["prompt_tokens"])
+        alloc_b = kv_mgr.allocate_for_seq(requests[1]["req_id"], requests[1]["prompt_tokens"])
         used_during = kv_mgr.used_blocks
-        kv_mgr.free_seq("req-a")
+        kv_mgr.free_seq(requests[0]["req_id"])
         used_after_free = kv_mgr.used_blocks
 
-        batching = simulate_continuous_batching([8, 12, 10, 60, 9, 11, 7, 14], max_batch=4)
+        output_lengths = [r["output_tokens"] for r in requests]
+        batching = simulate_continuous_batching(
+            output_lengths,
+            max_batch=workload["max_batch"],
+            step_ms=workload["step_ms"],
+        )
 
         client = TestClient(create_serving_app())
         resp = client.post(
             "/v1/chat/completions",
             json={
-                "model": "local-awq-7b",
-                "messages": [{"role": "user", "content": "PagedAttention의 장점을 한 줄로 요약해줘."}],
+                "model": workload["model"],
+                "messages": [{"role": "user", "content": workload["api_test_prompt"]}],
                 "max_tokens": 64,
             },
         )
         api_ok = resp.status_code == 200
         api_payload = resp.json()
 
-    return {
+    report = {
+        "workload_requests": len(requests),
+        "gguf_q4k": gguf,
         "awq": awq,
         "paged_kv": {
             "alloc_a": alloc_a,
@@ -192,6 +255,10 @@ def run_expert() -> dict[str, Any]:
         "api_tps": api_payload["metrics"]["tps"],
         "elapsed_ms": timer["elapsed_ms"],
     }
+    if save_output:
+        out_path = write_output_json("ch04_serving_metrics.json", report)
+        report["output_path"] = str(out_path)
+    return report
 
 
 if __name__ == "__main__":

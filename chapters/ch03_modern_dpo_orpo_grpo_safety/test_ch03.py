@@ -31,8 +31,11 @@ def test_expert_alignment_and_safety_gate():
     mod = _load("02_expert.py")
     res = mod.run_expert()
     assert isinstance(res, dict)
+    assert res["preference_pairs_count"] == 4
     assert res["dpo"]["preference_acc"] == 1.0
     assert res["orpo"]["total_loss"] > 0.0
     assert abs(res["grpo"]["adv_mean"]) < 1e-4
     assert abs(res["grpo"]["adv_std"] - 1.0) < 1e-3
     assert res["safety_accuracy"] == 1.0
+    assert Path(res["output_path"]).name == "ch03_alignment_safety.json"
+    assert Path(res["output_path"]).exists()

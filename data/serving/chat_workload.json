@@ -1,0 +1,51 @@
+{
+  "version": "1.0",
+  "model": "local-awq-7b",
+  "total_kv_blocks": 16,
+  "block_size": 4,
+  "max_batch": 4,
+  "step_ms": 10.0,
+  "requests": [
+    {
+      "req_id": "req-01",
+      "prompt_tokens": 10,
+      "output_tokens": 8
+    },
+    {
+      "req_id": "req-02",
+      "prompt_tokens": 12,
+      "output_tokens": 12
+    },
+    {
+      "req_id": "req-03",
+      "prompt_tokens": 16,
+      "output_tokens": 10
+    },
+    {
+      "req_id": "req-04",
+      "prompt_tokens": 20,
+      "output_tokens": 60
+    },
+    {
+      "req_id": "req-05",
+      "prompt_tokens": 14,
+      "output_tokens": 9
+    },
+    {
+      "req_id": "req-06",
+      "prompt_tokens": 18,
+      "output_tokens": 11
+    },
+    {
+      "req_id": "req-07",
+      "prompt_tokens": 12,
+      "output_tokens": 7
+    },
+    {
+      "req_id": "req-08",
+      "prompt_tokens": 16,
+      "output_tokens": 14
+    }
+  ],
+  "api_test_prompt": "PagedAttention의 장점을 한 줄로 요약해줘."
+}
